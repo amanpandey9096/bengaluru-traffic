@@ -182,6 +182,58 @@ def test_sample_once_matches_existing_columns_by_name(tmp_path, monkeypatch):
     assert out.read_bytes() == before
 
 
+@pytest.mark.parametrize("bad_segment", [False, True])
+def test_check_exits_with_1_only_when_a_segment_is_flagged(monkeypatch, capsys, bad_segment):
+    flagged = config.NODES[1][1:]
+
+    def route(a, b):
+        detour = config.MAX_DETOUR_RATIO * 2 if bad_segment and a == flagged else 1
+        return collector.haversine_m(a, b) * detour, 600, None
+
+    monkeypatch.setattr(collector, "route", route)
+    monkeypatch.setattr("sys.argv", ["collector.py", "check"])
+    if bad_segment:
+        with pytest.raises(SystemExit) as exc:
+            collector.main()
+        assert exc.value.code == 1
+        assert "[BAD]" in capsys.readouterr().out
+    else:
+        collector.main()
+        assert "All segments follow the corridor." in capsys.readouterr().out
+
+
+def test_once_fails_only_when_no_segment_was_collected(tmp_path, monkeypatch, stub_providers):
+    monkeypatch.setattr(config, "DATA_FILE", str(tmp_path / "tt.csv"))
+    monkeypatch.setattr("sys.argv", ["collector.py", "once"])
+    collector.main()                                  # one node is down, the rest are saved
+
+    def down(*args):
+        raise RuntimeError("expired credentials")
+    monkeypatch.setattr(providers, "route", down)
+    with pytest.raises(SystemExit, match="Every segment failed"):   # a message means exit status 1
+        collector.main()
+
+
+def test_loop_keeps_running_after_an_empty_sample(monkeypatch, capsys):
+    class Stop(Exception):
+        pass
+
+    collected, sleeps = iter([0, 14]), []
+
+    def sleep(seconds):
+        sleeps.append(seconds)
+        if len(sleeps) == 2:
+            raise Stop
+
+    monkeypatch.setattr(collector, "in_window", lambda t: True)
+    monkeypatch.setattr(collector, "sample_once", lambda: next(collected))
+    monkeypatch.setattr(collector.time, "sleep", sleep)
+    monkeypatch.setattr("sys.argv", ["collector.py", "loop"])
+    with pytest.raises(Stop):
+        collector.main()
+    assert capsys.readouterr().err.count("Trying again at the next interval") == 1
+
+
 class FakeS3:
     """Two raw files; the older one predates the rain and benchmark columns."""
 
