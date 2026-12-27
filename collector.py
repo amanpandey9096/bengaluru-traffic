@@ -8,6 +8,8 @@ Usage:
     python collector.py check     # verify every segment follows the ORR (1 call per segment)
     python collector.py once      # one sample of all segments (use from cron)
     python collector.py loop      # sample every INTERVAL_MINUTES inside the collection window
+
+check exits with status 1 if a segment is flagged, and once if no segment was collected.
 """
 
 import csv
@@ -34,6 +36,7 @@ def haversine_m(a, b):
 
 
 def check():
+    """Print how each segment is routed. Return whether they all follow the corridor."""
     ok = True
     print(f"Provider: {config.PROVIDER}")
     for direction in config.DIRECTIONS:
@@ -49,9 +52,11 @@ def check():
                 print(f"        check: https://www.google.com/maps/dir/{a[0]},{a[1]}/{b[0]},{b[1]}")
     print("\nAll segments follow the corridor." if ok else
           "\nFix the flagged node coordinates in config.py, then re-run check.")
+    return ok
 
 
 def sample_once():
+    """Append one sample to the data file. Return the number of segments collected."""
     now, rows = sample_rows()
     if any(len(row) != len(CSV_FIELDS) for row in rows):
         raise SystemExit("Sample columns do not match the current configuration")
@@ -69,6 +74,7 @@ def sample_once():
             writer.writeheader()
         writer.writerows(dict(zip(CSV_FIELDS, row)) for row in rows)
     print(f"{now} wrote {len(rows)} segment samples")
+    return len(rows)
 
 
 def in_window(t):
@@ -88,19 +94,25 @@ def loop():
           f"Check {config.PROVIDER} routing pricing and free quota before a long run.")
     interval = config.INTERVAL_MINUTES * 60
     while True:
-        if in_window(datetime.now(TZ)):
-            sample_once()
+        if in_window(datetime.now(TZ)) and not sample_once():
+            print("Every segment failed; see the errors above. Trying again at the next interval.", file=sys.stderr)
         # Sleep to the next interval boundary so samples line up across days.
         time.sleep(interval - time.time() % interval)
 
 
-if __name__ == "__main__":
+def main():
     cmd = sys.argv[1] if len(sys.argv) > 1 else ""
     if cmd == "check":
-        check()
+        if not check():
+            sys.exit(1)
     elif cmd == "once":
-        sample_once()
+        if not sample_once():
+            sys.exit("Every segment failed; see the errors above.")
     elif cmd == "loop":
         loop()
     else:
         sys.exit(__doc__)
+
+
+if __name__ == "__main__":
+    main()
